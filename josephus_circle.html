@@ -1,0 +1,335 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>The Josephus Circle</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:#000;font-family:Georgia,'Times New Roman',serif;color:#fff}
+canvas{display:block}
+#panel{position:fixed;top:28px;left:50%;transform:translateX(-50%);background:rgba(0,0,0,.62);padding:16px 26px;border:1px solid #8a6a3a;text-align:center}
+#panel h1{margin:0 0 10px;font-size:20px;letter-spacing:5px;color:#e8c27a}
+#panel input{width:60px;background:#111;color:#fff;border:1px solid #8a6a3a;padding:5px;margin:0 14px 0 6px;font-size:16px}
+#panel button{display:block;margin:12px auto 0;background:#7a1010;color:#fff;border:1px solid #e8c27a;padding:9px 22px;letter-spacing:3px;cursor:pointer;font-size:15px}
+#panel button:hover{background:#a01818}
+#hud{position:fixed;top:24px;left:50%;transform:translateX(-50%);font-size:20px;text-shadow:0 2px 6px #000;text-align:center}
+#quote{position:fixed;bottom:9%;width:100%;text-align:center;font-size:clamp(22px,3.4vw,42px);font-style:italic;text-shadow:0 3px 10px #000;opacity:0;pointer-events:none}
+</style></head><body>
+<div id="panel"><h1>THE JOSEPHUS CIRCLE</h1>
+<label>People (N)<input id="n" type="number" min="2" max="60" value="7"></label>
+<label>Skip (K)<input id="k" type="number" min="1" max="99" value="3"></label>
+<button id="go">BEGIN THE COUNT</button></div>
+<div id="hud"></div><div id="quote">Fate is a function of position.</div>
+<div id="flash" style="position:fixed;inset:0;background:#fff;opacity:0;pointer-events:none"></div>
+<div id="yt" style="position:fixed;left:-9999px;top:0;width:200px;height:200px"></div>
+<div id="hint" style="position:fixed;inset:0;z-index:10;display:flex;align-items:center;justify-content:center;flex-direction:column;background:rgba(0,0,0,.55);font-size:clamp(20px,3vw,34px);letter-spacing:4px;text-align:center;cursor:pointer;text-shadow:0 2px 8px #000">&#128266; CLICK TO ENTER THE CIRCLE<small style="font-size:14px;letter-spacing:2px;margin-top:14px;opacity:.8">the music starts &middot; press M to mute</small></div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+// ===== SOUND HOOKS: put your file paths here (e.g. 'sounds/slash.mp3') =====
+const SOUNDS={thrust:'',slash:'',step:'',heartbeat:'',wind:'',clash:''};
+function sfx(n){if(!SOUNDS[n])return;const a=new Audio(SOUNDS[n]);a.play().catch(()=>{});}
+
+// ===== BACKGROUND MUSIC (loops from first click until the end) =====
+const MUSIC_FILE='music.mp3';   // your own audio file saved next to this html (best quality). If missing -> YouTube fallback
+const YT_ID='6BEyZ2uzEmg';      // YouTube fallback video id
+// DUEL RHYTHM: set these to YOUR song so every sword clash lands on the beat
+const MUSIC_BPM=100;            // beats per minute of the song (use any free "tap tempo" site to find it)
+const MUSIC_OFFSET=0;           // seconds from the start of the song to its first beat
+function musicTime(){           // current playback time of the song (null if unknown)
+  if(bgm&&!bgm.paused&&!bgm.error)return bgm.currentTime;
+  if(ytp&&ytp.getPlayerState&&ytp.getPlayerState()===1)return ytp.getCurrentTime();
+  return null;}
+let musicOn=false,bgm=null,ytp=null;
+function loadYT(){
+  if(ytp)return;ytp={};                                  // load the YouTube player only once
+  window.onYouTubeIframeAPIReady=()=>{ytp=new YT.Player('yt',{width:200,height:200,videoId:YT_ID,
+    playerVars:Object.assign({autoplay:1,loop:1,playlist:YT_ID,controls:0},location.protocol.startsWith('http')?{origin:location.origin}:{}),
+    events:{onReady:e=>{e.target.setVolume(70);e.target.playVideo();},
+      onError:()=>{const m=document.createElement('div');m.style.cssText='position:fixed;left:14px;bottom:12px;font-size:14px;color:#e8c27a;text-shadow:0 1px 4px #000';
+        m.textContent='YouTube blocked the music here. Open the game with run_game.bat, or save the song as music.mp3 next to this file.';document.body.appendChild(m);}}});};
+  const sc=document.createElement('script');sc.src='https://www.youtube.com/iframe_api';document.head.appendChild(sc);}
+function startMusic(){                                   // browsers need a click/keypress before audio can play
+  if(musicOn)return;musicOn=true;document.getElementById('hint').style.display='none';
+  if(MUSIC_FILE){bgm=new Audio(MUSIC_FILE);bgm.loop=true;bgm.volume=.7;bgm.addEventListener('error',loadYT);bgm.play().catch(()=>{});}
+  else loadYT();}
+['pointerdown','keydown'].forEach(e=>addEventListener(e,startMusic,{once:true}));
+addEventListener('keydown',e=>{if(e.key==='m'||e.key==='M'){                     // M = mute / unmute
+  if(bgm)bgm.muted=!bgm.muted;if(ytp&&ytp.isMuted)(ytp.isMuted()?ytp.unMute():ytp.mute());}});
+
+// ===== Queue (same idea as the C++ template Queue<T>) =====
+class Queue{constructor(){this.a=[];this.h=0}
+  enqueue(x){this.a.push(x)} dequeue(){return this.a[this.h++]} peek(){return this.a[this.h]} get size(){return this.a.length-this.h}
+  // skip K-1 people (send to back), remove the K-th
+  execute(K){const s=(K-1)%this.size;for(let i=0;i<s;i++)this.enqueue(this.dequeue());return this.dequeue();}}
+function solve(N,K){
+  const q=new Queue(),S=Math.floor(Math.random()*N);           // random starting point
+  for(let i=0;i<N;i++)q.enqueue((S+i)%N);
+  const steps=[];
+  while(q.size>1)steps.push({to:q.execute(K)});                // the arbitrator executes the K-th person each round
+  return{steps,winner:q.peek()};}                              // last person standing
+
+// ===== Helpers =====
+const V=THREE.Vector3,Cl=THREE.Color;
+const sm=(a,b,x)=>{x=Math.min(1,Math.max(0,(x-a)/(b-a)));return x*x*(3-2*x)};
+const lerp=(a,b,t)=>a+(b-a)*t, rnd=(a,b)=>a+Math.random()*(b-a);
+const mat=(c,r=.85)=>new THREE.MeshStandardMaterial({color:c,roughness:r});
+const R=new THREE.WebGLRenderer({antialias:true});R.setSize(innerWidth,innerHeight);R.setPixelRatio(Math.min(devicePixelRatio,2));
+R.shadowMap.enabled=true;document.body.prepend(R.domElement);
+const scene=new THREE.Scene(),cam=new THREE.PerspectiveCamera(80,innerWidth/innerHeight,.05,30000);scene.add(cam);
+addEventListener('resize',()=>{R.setSize(innerWidth,innerHeight);cam.aspect=innerWidth/innerHeight;cam.updateProjectionMatrix()});
+scene.fog=new THREE.FogExp2(0xff8a50,.0011);
+
+// ===== Sky dome (gradient + sun + stars) =====
+const skyMat=new THREE.ShaderMaterial({side:THREE.BackSide,depthWrite:false,uniforms:{uSun:{value:new V()},uNight:{value:0}},
+vertexShader:'varying vec3 vP;void main(){vP=normalize(position);gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}',
+fragmentShader:`uniform vec3 uSun;uniform float uNight;varying vec3 vP;
+float h(vec3 p){return fract(sin(dot(p,vec3(12.9,78.2,37.7)))*43758.5);}
+void main(){float y=clamp(vP.y,0.,1.);float s=max(dot(vP,uSun),0.);
+vec3 zen=mix(vec3(.12,.2,.45),vec3(.01,.02,.07),uNight),hor=mix(vec3(1.,.45,.2),vec3(.08,.07,.18),uNight),mid=mix(vec3(.75,.3,.5),vec3(.03,.04,.12),uNight);
+vec3 c=mix(hor,mid,smoothstep(0.,.18,y));c=mix(c,zen,smoothstep(.12,.8,y));
+c+=vec3(1.,.6,.25)*pow(s,6.)*(1.-uNight)*.6+vec3(1.,.9,.7)*pow(s,900.)*3.*(1.-uNight);
+c+=vec3(step(.9975,h(floor(vP*220.)))*smoothstep(.1,.5,y)*uNight);gl_FragColor=vec4(c,1.);}`});
+const sky=new THREE.Mesh(new THREE.SphereGeometry(20000,32,16),skyMat);scene.add(sky);
+const moon=new THREE.Mesh(new THREE.SphereGeometry(500,24,16),new THREE.MeshBasicMaterial({color:0xdfe8ff,fog:false,transparent:true,opacity:0}));
+moon.position.set(5000,7500,9000);sky.add(moon);
+
+// ===== Lights =====
+const sun=new THREE.DirectionalLight(0xff9a50,1.4);sun.castShadow=true;sun.shadow.mapSize.set(2048,2048);
+Object.assign(sun.shadow.camera,{left:-45,right:45,top:45,bottom:-45,near:1,far:600});scene.add(sun,sun.target);
+const moonL=new THREE.DirectionalLight(0x8fb0ff,0);moonL.position.set(30,60,80);scene.add(moonL);
+const hemi=new THREE.HemisphereLight(0xffa070,0x1a2a20,.55);scene.add(hemi);
+const faceL=new THREE.PointLight(0x9fc0ff,0,12);scene.add(faceL);
+
+// ===== Valley: ground with lake hole, mirrored mountains, snow caps, pines =====
+const LX=-40,LZ=-260,LR=130;
+const gs=new THREE.Shape();gs.moveTo(-6000,-6000);gs.lineTo(6000,-6000);gs.lineTo(6000,6000);gs.lineTo(-6000,6000);
+const hole=new THREE.Path();hole.absarc(LX,-LZ,LR,0,Math.PI*2);gs.holes.push(hole);
+const ground=new THREE.Mesh(new THREE.ShapeGeometry(gs,48),mat(0x16231a,1));ground.rotation.x=-Math.PI/2;ground.receiveShadow=true;scene.add(ground);
+const lake=new THREE.Mesh(new THREE.CircleGeometry(LR,64),new THREE.MeshBasicMaterial({color:0x6a3a30,transparent:true,opacity:.8}));
+lake.rotation.x=-Math.PI/2;lake.position.set(LX,.3,LZ);scene.add(lake);
+const peaks=new THREE.Group();
+for(let i=0;i<18;i++){const a=i/18*Math.PI*2,d=rnd(650,950),h=rnd(250,450),w=rnd(300,450);
+  const m=new THREE.Mesh(new THREE.ConeGeometry(w,h,7),new THREE.MeshStandardMaterial({color:0x2a2c3a,flatShading:true,roughness:1}));
+  m.position.set(Math.cos(a)*d,h/2,Math.sin(a)*d);
+  const cap=new THREE.Mesh(new THREE.ConeGeometry(w*.45,h*.45,7),new THREE.MeshStandardMaterial({color:0xfff2f0,flatShading:true,roughness:.6}));
+  cap.position.set(m.position.x,h*.775,m.position.z);peaks.add(m,cap);}
+scene.add(peaks);
+const mirror=peaks.clone();mirror.scale.y=-1;scene.add(mirror);     // reflection seen through the lake
+const pineMat=mat(0x0b2012);
+
+// ===== Characters =====
+function person(col,armor){
+  const g=new THREE.Group(),b=new THREE.Mesh(new THREE.CylinderGeometry(.26,.3,1.3,14),mat(col,.6));b.position.y=.65;b.castShadow=true;g.add(b);
+  const h=new THREE.Mesh(new THREE.SphereGeometry(.18,16,12),mat(armor?0x6a6e78:0xc08a65,.5));h.position.y=1.5;h.castShadow=true;
+  [-1,1].forEach(s=>{const e=new THREE.Mesh(new THREE.SphereGeometry(.025,8,6),mat(0x050505));e.position.set(s*.07,.03,-.16);h.add(e)});
+  const hp=new THREE.Group();hp.position.set(.3,1.05,0);g.add(h,hp);g.userData={head:h,hand:hp,yaw:0,fall:-1,fwd:new V(0,0,-1)};scene.add(g);return g;}
+function face(g,fx,fz){g.userData.yaw=Math.atan2(-fx,-fz);g.userData.fwd.set(fx,0,fz);pose(g,0,0,0);}
+const qa=new THREE.Quaternion(),qb=new THREE.Quaternion(),UP=new V(0,1,0);
+function pose(g,dx,dz,th){qa.setFromAxisAngle(new V(dz,0,-dx),th);qb.setFromAxisAngle(UP,g.userData.yaw);g.quaternion.copy(qa).multiply(qb);g.position.y=.28*Math.sin(th)-(g.userData.sink||0);}
+function makeSword(){const s=new THREE.Group(),m=new THREE.Mesh(new THREE.BoxGeometry(.05,1.1,.012),new THREE.MeshStandardMaterial({color:0xc8ccd8,metalness:.9,roughness:.25}));
+  m.position.y=.55;const gd=new THREE.Mesh(new THREE.BoxGeometry(.3,.04,.04),mat(0x8a6a1a,.4));
+  const gr=new THREE.Mesh(new THREE.CylinderGeometry(.02,.02,.2),mat(0x2a1208));gr.position.y=-.1;s.add(m,gd,gr);s.userData.blade=m;return s;}
+
+// ===== Arbitrator armour: breastplate, pauldrons, crested helm, round shield =====
+function armor(a){
+  a.scale.setScalar(1.08);
+  const steel=new THREE.MeshStandardMaterial({color:0x9aa0ad,metalness:.85,roughness:.3});
+  const plate=new THREE.Mesh(new THREE.CylinderGeometry(.3,.35,.75,16),steel);plate.position.y=1.0;plate.castShadow=true;a.add(plate);
+  [-1,1].forEach(k=>{const q=new THREE.Mesh(new THREE.SphereGeometry(.14,12,10),steel);q.position.set(k*.32,1.32,0);a.add(q);});
+  const crest=new THREE.Mesh(new THREE.BoxGeometry(.04,.16,.3),mat(0xaa1111));crest.position.y=.2;a.userData.head.add(crest);
+  const sh=new THREE.Group(),disc=new THREE.Mesh(new THREE.CylinderGeometry(.4,.4,.05,28),mat(0x7a1414,.5));
+  const rim=new THREE.Mesh(new THREE.TorusGeometry(.4,.03,8,28),new THREE.MeshStandardMaterial({color:0xc9a24a,metalness:.8,roughness:.3}));
+  rim.rotation.x=Math.PI/2;const boss=new THREE.Mesh(new THREE.SphereGeometry(.09,12,8),steel);boss.position.y=-.04;
+  sh.add(disc,rim,boss);sh.position.set(-.38,1.05,-.15);sh.rotation.x=Math.PI/2;a.add(sh);a.userData.shield=sh;}
+
+// ===== Intro: Josephus stabs a knight =====
+const jos=person(0x5a0a0a,false),kn=person(0x4a4d58,true),introSword=makeSword();scene.add(introSword);
+introSword.rotation.z=-Math.PI/2;face(jos,1,0);face(kn,-1,0);
+const wound=new THREE.Mesh(new THREE.SphereGeometry(.07,10,8),new THREE.MeshBasicMaterial({color:0x700000}));wound.position.set(-.27,1.0,0);kn.add(wound);
+let sfxDone=false;
+function intro(t,lt){
+  const lunge=sm(.5,1.3,t),fa=sm(1.5,2.7,t)*Math.PI/2;
+  jos.position.x=-1.4+1.2*lunge;kn.position.x=1.3;pose(kn,1,0,fa);
+  introSword.position.set(jos.position.x+.35,1.15,.2);wound.scale.setScalar(Math.max(.001,sm(1.4,1.9,t)));
+  if(lt<1.2&&t>=1.2)sfx('thrust');
+  cam.position.set(0,1.5,4.2-.4*t/6);cam.lookAt(0,1.1,0);quote.style.opacity=sm(1.5,3,t);}
+
+// ===== Game state =====
+const $=id=>document.getElementById(id),quote=$('quote'),hud=$('hud');
+let phase='intro',arb=null,P=[],feet=[],steps,winner,si=0,st=0,init=false,hit=false,kills=0,N=7,K=3,prog=0;
+let camFrom=new V(),camTo=new V(),camLook=new V(),sparks=[],D={},fl=0,heads=[],blood=[],V0=0,winFeet,winDir,snapCam=true;
+const sword=makeSword();sword.rotation.x=-1.2;sword.position.set(0,0,-.1);
+const sword2=makeSword();sword2.rotation.x=-1.2;sword2.position.set(0,0,-.1);let killSword=sword;   // sword2 = the blade the survivor is tossed   // sword lives in the holder's hand
+
+
+function label(n){const c=document.createElement('canvas');c.width=c.height=128;const x=c.getContext('2d');
+  x.font='bold 90px Georgia';x.textAlign='center';x.fillStyle='#fff';x.strokeStyle='#000';x.lineWidth=8;x.strokeText(n,64,95);x.fillText(n,64,95);
+  const s=new THREE.Sprite(new THREE.SpriteMaterial({map:new THREE.CanvasTexture(c),fog:false}));s.scale.set(.6,.6,1);s.position.y=2.1;return s;}
+
+$('go').onclick=()=>{
+  N=Math.min(60,Math.max(2,+$('n').value|0));K=Math.max(1,+$('k').value|0);$('panel').style.display='none';
+  scene.remove(jos,kn,introSword);({steps,winner}=solve(N,K));steps.push({fin:true});
+  const Rad=Math.max(5,N*.85);
+  for(let i=0;i<N;i++){const a=i/N*Math.PI*2,p=person(new Cl().setHSL(i*.137%1,.55,.38),false);
+    p.position.set(Math.cos(a)*Rad,0,Math.sin(a)*Rad);feet.push(p.position.clone());face(p,-Math.cos(a),-Math.sin(a));
+    const l=label(i+1);p.add(l);p.userData.lbl=l;P.push(p);}
+  for(let i=0;i<80;i++){const a=rnd(0,7),d=Rad+8+rnd(0,70),h=rnd(8,16),m=new THREE.Mesh(new THREE.ConeGeometry(h*.22,h,8),pineMat);
+    m.position.set(Math.cos(a)*d,h/2,Math.sin(a)*d);m.castShadow=true;scene.add(m);}
+  arb=person(0x6c717d,true);armor(arb);arb.position.set(0,0,0);face(arb,0,-1);arb.userData.lbl={};   // independent arbitrator in the middle
+  arb.userData.hand.add(sword);arb.userData.hand.rotation.y=-.9;
+  quote.style.opacity=0;phase='game';st=-1.5;snapCam=true;};
+
+function behead(p,dir){
+  const h=p.userData.head;scene.attach(h);heads.push({m:h,v:new V(dir.x*4+rnd(-1,1),6,dir.z*4+rnd(-1,1))});
+  p.userData.lbl.visible=false;p.userData.fall=0;p.userData.fd=dir.clone();sfx('slash');
+  for(let i=0;i<16;i++){const b=new THREE.Mesh(new THREE.SphereGeometry(.035,6,5),new THREE.MeshBasicMaterial({color:0x6a0000}));
+    b.position.copy(h.position);scene.add(b);blood.push({m:b,v:new V(dir.x*rnd(1,6)+rnd(-3,3),rnd(1,6),dir.z*rnd(1,6)+rnd(-3,3)),on:1});}
+  kills++;killSword.userData.blade.material.color.lerpColors(new Cl(0xc8ccd8),new Cl(0x5a0000),.3+.7*kills/Math.max(1,N));}
+
+// Third-person camera: behind and slightly right of the sword holder
+function tppCam(H,fwd,dt,snap){
+  const r=new V(-fwd.z,0,fwd.x),want=H.position.clone().addScaledVector(fwd,-3.4).addScaledVector(r,.9).add(new V(0,2.1,0));
+  const look=H.position.clone().addScaledVector(fwd,1.5).add(new V(0,1.2,0));
+  if(snap){cam.position.copy(want);camLook.copy(look);}
+  else{cam.position.lerp(want,1-Math.exp(-3.5*dt));camLook.lerp(look,1-Math.exp(-6*dt));}
+  cam.lookAt(camLook);}
+const cl=x=>Math.min(1,Math.max(0,x));
+
+function dropShield(){const sh=arb.userData.shield;scene.attach(sh);heads.push({m:sh,v:new V(D.d.x*2+rnd(-1,1),3,D.d.z*2+rnd(-1,1))});}   // shield clatters away
+
+function game(dt){
+  if(si>=steps.length){startVictory();return;}
+  const S=steps[si];if(S.fin){duel(dt);return;}                                         // last step = the duel
+  const H=arb,T2=P[S.to],tp=T2.position;
+  if(!init){init=true;hit=false;camFrom.copy(H.position);
+    const d=H.position.clone().sub(tp).setY(0);if(d.lengthSq()<1e-4)d.set(1,0,0);d.normalize();
+    camTo.copy(tp).addScaledVector(d,1.4);camTo.y=0;                                  // stop in front of the victim
+    hud.textContent=`The Arbitrator executes Person ${S.to+1}   (${N-kills} remain)`;}
+  st+=dt;const dur=2.6,A=st/dur;prog=(si+cl(A))/steps.length;
+  const wk=sm(0,1,Math.max(0,A/.5));H.position.lerpVectors(camFrom,camTo,wk);           // walk to the victim
+  const fwd=tp.clone().sub(H.position).setY(0);if(fwd.lengthSq()<1e-4)fwd.copy(H.userData.fwd);fwd.normalize();
+  face(H,fwd.x,fwd.z);if(wk>0&&wk<1)H.position.y=Math.abs(Math.sin(performance.now()/120))*.06;   // walking bob
+  const pv=H.userData.hand,sw=cl((A-.6)/.2);
+  pv.rotation.y=sw>0?lerp(-.9,1,Math.pow(sw,.4)):lerp(pv.rotation.y,-.9,1-Math.exp(-5*dt));          // slash
+  if(sw>.55&&!hit){hit=true;behead(T2,fwd);}
+  tppCam(H,fwd,dt,snapCam);snapCam=false;
+  if(A>=1){si++;st=0;init=false;}}
+
+// ===== THE DUEL: survivor vs arbitrator. Every clash lands on a beat of the music. =====
+const sparkG=new THREE.SphereGeometry(.025,6,4),sparkM=new THREE.MeshBasicMaterial({color:0xffd070,fog:false}),flashEl=document.getElementById('flash');
+function spark(pos,n){for(let i=0;i<n;i++){const m=new THREE.Mesh(sparkG,sparkM);m.position.copy(pos);scene.add(m);
+  sparks.push({m,v:new V(rnd(-3,3),rnd(1,4),rnd(-3,3)),life:rnd(.3,.7)});}}
+function sparksTick(dt){for(let i=sparks.length-1;i>=0;i--){const o=sparks[i];o.v.y-=9.8*dt;o.m.position.addScaledVector(o.v,dt);
+  if((o.life-=dt)<0){scene.remove(o.m);sparks.splice(i,1);}}}
+
+function bloodAt(pos,dir,n){for(let i=0;i<n;i++){const b=new THREE.Mesh(new THREE.SphereGeometry(.035,6,5),new THREE.MeshBasicMaterial({color:0x6a0000}));
+  b.position.copy(pos);scene.add(b);blood.push({m:b,v:new V(dir.x*rnd(1,4)+rnd(-2,2),rnd(1,4),dir.z*rnd(1,4)+rnd(-2,2)),on:1});}}
+
+// What happens at each clash (0..7): parries, shield block, shield off, disarm, then the STAB
+function impact(i){
+  const mid=arb.position.clone().lerp(P[winner].position,.5);mid.y=1.3;
+  D.shake=i===7?.4:.22;spark(mid,16);fl=.3;flashEl.style.background='#fff';sfx('clash');
+  if(i===5)dropShield();                                                                  // shield knocked away
+  if(i===6){scene.attach(sword);heads.push({m:sword,v:new V(D.d.x*3+rnd(-1,1),5,D.d.z*3+rnd(-1,1))});}   // arbitrator disarmed
+  if(i===7){                                                                              // THE STAB: arbitrator is run through and sinks to the ground
+    D.stabbed=true;D.Ts=D.u;sfx('slash');hud.textContent='The last survivor runs the Arbitrator through!';
+    const ch=arb.position.clone();ch.y=1.0;bloodAt(ch,D.d,14);
+    const B=60/MUSIC_BPM;D.Tf=D.T0+2*B*(7+Math.ceil(2.4/(2*B)));}}                       // final blow also lands exactly on a beat
+
+function duel(dt){
+  const W=P[winner],pa=arb.userData.hand,pw=W.userData.hand,B=60/MUSIC_BPM,sh=arb.userData.shield;
+  if(!init){init=true;camFrom.copy(W.position);
+    const d=W.position.clone().sub(arb.position).setY(0).normalize();                    // d points from arbitrator to survivor
+    D={u:0,d,aB:arb.position.clone(),sB:arb.position.clone().addScaledVector(d,1.9),armed:false,tossed:false,T0:0,fired:-1,killed:false,stabbed:false,Ts:0,Tf:1e9,shake:0,a0:new V()};
+    const wd=new THREE.Mesh(new THREE.SphereGeometry(.09,10,8),new THREE.MeshBasicMaterial({color:0x700000}));   // stab wound on the arbitrator's chest
+    wd.position.set(0,1.0,-.33);wd.scale.setScalar(.001);arb.add(wd);D.wound=wd;
+    hud.textContent=`Only Person ${winner+1} remains — the Arbitrator calls him to a duel!`;}
+  D.u+=dt;const u=D.u,d=D.d;prog=Math.min(1,(si+Math.min(1,u/20))/steps.length);
+  fl=Math.max(0,fl-dt*2.5);flashEl.style.opacity=fl;
+
+  // 1) the survivor walks to duelling distance, 2) the arbitrator tosses him a sword
+  if(u>=2.4&&!D.armed){
+    if(!D.tossed){D.tossed=true;scene.add(sword2);pa.getWorldPosition(D.a0);hud.textContent='The Arbitrator tosses him a blade — DUEL!';sfx('thrust');}
+    const p=cl((u-2.4)/.7),tg=new V();pw.getWorldPosition(tg);
+    sword2.position.lerpVectors(D.a0,tg,p);sword2.position.y+=1.3*Math.sin(Math.PI*p);sword2.rotation.set(p*14,0,0);
+    if(p>=1){pw.add(sword2);sword2.position.set(0,0,-.1);sword2.rotation.set(-1.2,0,0);pw.rotation.y=-.9;D.armed=true;
+      const mt=musicTime();let wait=0;if(mt!==null){const ph=(((mt+.6-MUSIC_OFFSET)%B)+B)%B;wait=(B-ph)%B;}   // clash 0 lands on a beat
+      D.T0=u+.6+wait;}}
+
+  // 3) clashes: one every 2 beats, alternating attacker. Impact moment = beat.
+  let oA=0,oS=0,par=0,e=0,att=-1,i=-1;
+  if(D.armed){i=Math.floor((u-D.T0+B)/(2*B));
+    if(i>=0&&i<=7){const lt=u-(D.T0+i*2*B);att=i%2;
+      e=lt<0?cl((lt+.4)/.4):1-cl(lt/.45);                                               // attack swing envelope
+      par=lt<0?sm(-.35,-.05,lt):1-sm(0,.5,lt);const r=lt>=0?1-cl(lt/.35):0;             // parry + recoil envelopes
+      if(att===0){oA=.5*e;oS=.3*r;}else{oS=-(i===7?.75:.5)*e;oA=-.3*r;}                 // the stab lunges deeper
+      if(lt>=0&&D.fired<i){D.fired=i;impact(i);}}
+    else att=-1;}
+
+  // positions: after the stab the arbitrator sinks down, the survivor circles round to his side
+  const wk=sm(0,1,u/2.2),sd=new V(-d.z,0,d.x);
+  if(!D.killed){arb.position.copy(D.aB).addScaledVector(d,oA);
+    if(!D.stabbed)face(arb,d.x,d.z);
+    else{const sit=sm(D.Ts+.15,D.Ts+.85,u);arb.userData.sink=.45*sit;pose(arb,-d.x,-d.z,.3*sit);}}   // sits on the ground, leaning back
+  D.wound.scale.setScalar(D.stabbed?Math.max(.001,sm(D.Ts,D.Ts+.5,u)):.001);
+  if(u<2.2)W.position.lerpVectors(camFrom,D.sB,wk);
+  else if(D.stabbed&&u>D.Ts+.9){const tw=sm(0,1,(u-D.Ts-.9)/1.4),th=tw*Math.PI/2,rad=lerp(1.9,1.35,tw);
+    W.position.copy(D.aB).addScaledVector(d,Math.cos(th)*rad).addScaledVector(sd,Math.sin(th)*rad);}      // quarter-circle to the arbitrator's side
+  else W.position.copy(D.sB).addScaledVector(d,oS);
+  const fv=arb.position.clone().sub(W.position).setY(0).normalize();face(W,fv.x,fv.z);
+  if((u<2.2&&wk>0&&wk<1)||(D.stabbed&&u>D.Ts+.9&&u<D.Ts+2.3))W.position.y=Math.abs(Math.sin(performance.now()/120))*.06;
+
+  // sword poses
+  const sm2=1-Math.exp(-18*dt),ia=att===0?lerp(-.9,1,e):(att===1?lerp(-.9,.2,par):-.9);
+  let is=att===1?lerp(-.9,i===7?0:1,e):(att===0?lerp(-.9,.2,par):-.9);                  // clash 7 = straight thrust
+  if(D.stabbed&&u>D.Ts+.6){const l2=u-D.Tf,e2=l2<0?cl((l2+.45)/.45):1-cl(l2/.5);is=lerp(-.9,1,e2);}   // final slash from the side
+  pa.rotation.y=lerp(pa.rotation.y,ia,sm2);
+  if(D.armed){pw.rotation.y=lerp(pw.rotation.y,is,sm2);sword2.rotation.x=(i===7||D.stabbed)?lerp(-1.2,-1.5,D.stabbed?1:e):-1.2;}
+  if(sh.parent===arb){const k=(att===1&&i<=5)?par:0;sh.position.set(lerp(-.38,-.12,k),lerp(1.05,1.2,k),lerp(-.15,-.5,k));}   // shield raised to block
+
+  // the final blow: on a beat, from the side, the head comes off
+  if(D.stabbed&&!D.killed&&u>=D.Tf){
+    const neck=arb.position.clone();neck.y=.95;spark(neck,6);D.shake=.5;fl=.6;flashEl.style.background='#a00';sfx('clash');
+    killSword=sword2;D.killed=true;hud.textContent='The Arbitrator falls to the last survivor';behead(arb,sd.clone().negate());}
+
+  // camera: follow the walk, then orbit the duellists with a shake on every clash
+  const mid=arb.position.clone().lerp(W.position,.5);
+  if(u<2.4)tppCam(W,d.clone().negate(),dt,false);
+  else{const psi=.5+.12*(u-2.4),Rr=lerp(5.4,3.6,sm(0,12,u-2.4));
+    const want=mid.clone().addScaledVector(sd,Math.cos(psi)*Rr).addScaledVector(d,Math.sin(psi)*Rr);want.y=1.9;
+    const look=mid.clone();look.y=1.1;cam.position.lerp(want,1-Math.exp(-3*dt));camLook.lerp(look,1-Math.exp(-6*dt));cam.lookAt(camLook);}
+  cam.position.x+=rnd(-1,1)*D.shake*.3;cam.position.y+=rnd(-1,1)*D.shake*.3;D.shake*=Math.exp(-9*dt);
+  if(D.killed&&u>D.Tf+1.9){si++;init=false;}}                                            // duel over -> victory
+
+function startVictory(){
+  phase='victory';V0=0;const w=P[winner];hud.textContent=`Person ${winner+1} is the last one standing`;
+  quote.textContent='When the circle fell silent, only one heartbeat remained.';
+  w.userData.lbl.visible=false;winDir=w.userData.fwd.clone();winFeet=w.position.clone();winFeet.y=0;sfx('heartbeat');}
+
+function victory(dt){
+  V0+=dt;prog=1;quote.style.opacity=sm(1,3,V0);faceL.intensity=2.5*sm(4,6,V0);
+  const w=P[winner],head=winFeet.clone().setY(1.5);faceL.position.copy(head).addScaledVector(winDir,1.2).add(new V(0,.7,0));
+  w.userData.hand.rotation.y=lerp(w.userData.hand.rotation.y,0,1-Math.exp(-2*dt));sword2.rotation.x=lerp(-1.2,-.25,sm(0,2.5,V0));  // sword raised
+  if(V0<5)tppCam(w,winDir,dt,false);                                                    // shot 1: behind the survivor
+  else{const d=lerp(1.9,1.15,Math.min(1,(V0-5)/6));cam.position.copy(head).addScaledVector(winDir,d).add(new V(0,.1,0));cam.lookAt(head);}}   // shot 2: moonlit face
+
+// ===== Heads / blood / falling bodies =====
+function physics(dt){
+  P.concat(arb||[]).forEach(p=>{const u=p.userData;if(u.fall>=0&&u.sink)u.sink=Math.max(0,u.sink-dt*.6);if(u.fall>=0&&u.fall<1){u.fall=Math.min(1,u.fall+dt/.9);pose(p,u.fd.x,u.fd.z,Math.PI/2*u.fall*u.fall);}});
+  heads.forEach(o=>{if(o.v.lengthSq()<.01)return;o.v.y-=9.8*dt;o.m.position.addScaledVector(o.v,dt);o.m.rotation.x+=dt*6;
+    if(o.m.position.y<.18){o.m.position.y=.18;o.v.y<-1?o.v.set(o.v.x*.6,-o.v.y*.3,o.v.z*.6):o.v.set(0,0,0);}});
+  blood.forEach(o=>{if(!o.on)return;o.v.y-=9.8*dt;o.m.position.addScaledVector(o.v,dt);
+    if(o.m.position.y<.02){o.m.position.y=.02;o.on=0;o.m.scale.set(2.5,.15,2.5);}});}
+
+// ===== Sunset clock =====
+const dayH=new Cl(1,.45,.2),nightH=new Cl(.06,.06,.14),tmp=new Cl();
+function setSky(p){
+  const e=lerp(9,-9,p)*Math.PI/180,night=sm(1,-8,e*180/Math.PI),sd=new V(.25,Math.sin(e),-Math.cos(e)).normalize();
+  skyMat.uniforms.uSun.value.copy(sd);skyMat.uniforms.uNight.value=night;moon.material.opacity=sm(.3,1,night);
+  sun.position.copy(sd).multiplyScalar(250);sun.intensity=1.5*(1-night)*Math.min(1,Math.max(.15,sd.y*6+.6));
+  moonL.intensity=.9*night;hemi.intensity=lerp(.6,.18,night);tmp.copy(dayH).lerp(nightH,night);scene.fog.color.copy(tmp);
+  lake.material.color.copy(tmp).multiplyScalar(.7);sky.position.copy(cam.position);}
+
+// ===== Main loop =====
+let last=performance.now(),T=0,lt=0;
+(function loop(now){requestAnimationFrame(loop);const dt=Math.min(.05,(now-last)/1000);last=now;T+=dt;
+  if(phase==='intro'){const t=T%6;intro(t,lt);lt=t;}else if(phase==='game')game(dt);else victory(dt);
+  setSky(prog);physics(dt);sparksTick(dt);R.render(scene,cam);})(performance.now());
+</script></body></html>
