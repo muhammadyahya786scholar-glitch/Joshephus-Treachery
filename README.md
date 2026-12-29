@@ -47,11 +47,23 @@ You need an internet connection, because Three.js loads from a CDN.
 python3 -m http.server 8000
 ```
 
+## Run the C++ version
+
+`josephus.cpp` plays the same game as text in the terminal, using a linked-list `Queue<T>` template.
+
+```
+g++ -std=c++11 josephus.cpp -o josephus
+./josephus
+```
+
+On Windows, run `josephus.exe` instead of `./josephus`.
+
 ## Files
 
 | File | Purpose |
 | --- | --- |
 | `josephus_circle.html` | The whole game: graphics, logic and animation |
+| `josephus.cpp` | Text-only C++ version of the game |
 | `index.html` | Opens the game from the web link |
 | `music.mp3` | Background music |
 | `run_game.bat` | Starts the game on Windows |
